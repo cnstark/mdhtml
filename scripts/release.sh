@@ -45,6 +45,9 @@ done
 # vscode/ 里的模板与 viewer 是根目录的副本，发布前先同步，防止漂移。
 cp template.html vscode/template.html
 cp vendor/viewer-static.min.js vscode/viewer-static.min.js
+cp vendor/temml.min.js vscode/temml.min.js
+cp vendor/mermaid.min.js vscode/mermaid.min.js
+cp vendor/emoji.js vscode/emoji.js
 rm -rf dist/mdhtml
 mkdir -p dist/mdhtml
 cp skills/mdhtml/SKILL.md mdhtml template.html README.md dist/mdhtml/

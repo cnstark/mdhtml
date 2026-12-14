@@ -50,6 +50,16 @@ try {
   assert.equal(html.includes('<script id="annotations"'), false);
   assert.deepEqual(JSON.parse(extracted.match(/<!-- mdhtml-annotations\n([\s\S]*?)\n-->\n?$/)[1]), notes);
   assert.equal((html.match(/<script id="md-source" type="text\/markdown">([\s\S]*?)<\/script>/) || [])[1].includes('</script>'), false);
+  // quine 保存必须把已内联的数学/Mermaid/emoji 脚本带回，否则保存一次就丢渲染库。
+  const scripts = {tex: 'MATH', mermaid: 'MERMAID', emoji: 'EMOJI'};
+  const ids = {'temml-library': 'tex', 'mermaid-library': 'mermaid', 'emoji-library': 'emoji'};
+  context.document = {getElementById: id => ids[id] ? {tagName: 'SCRIPT', getAttribute: () => null, textContent: scripts[ids[id]]} : null};
+  const assetHtml = vm.runInContext('serialize(annotated)', context);
+  assert.match(assetHtml, /<script id="temml-library">MATH<\/script>/);
+  assert.match(assetHtml, /<script id="mermaid-library">MERMAID<\/script>/);
+  assert.match(assetHtml, /<script id="emoji-library">EMOJI<\/script>/);
+  assert.equal(assetHtml.includes('<!--@@MATH_LIBRARY@@-->'), false);
+  delete context.document;
   context.broken = 'x\n\n<!-- mdhtml-annotations\n{broken}\n-->\n';
   assert.equal(vm.runInContext('readAnnotations(broken).invalid', context), true);
   execFileSync('python3', [path.join(root, 'mdhtml'), 'check', saved]);

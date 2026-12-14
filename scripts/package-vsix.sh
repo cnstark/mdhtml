@@ -29,8 +29,9 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/extension"
 
-# extension.js 在已安装扩展里从自身目录读取模板和 viewer，必须一起打包。
-cp vscode/extension.js vscode/README.md vscode/template.html vscode/viewer-static.min.js "$stage/extension/"
+# extension.js 在已安装扩展里从自身目录读取模板、viewer 和按需渲染库，必须一起打包。
+cp vscode/extension.js vscode/README.md vscode/template.html vscode/viewer-static.min.js \
+  vscode/temml.min.js vscode/mermaid.min.js vscode/emoji.js "$stage/extension/"
 
 # VSIX 元数据：package.json 是唯一来源，只覆盖发布版本号。
 node - "$version" "$stage" <<'NODE'

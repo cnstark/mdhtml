@@ -34,6 +34,20 @@ mdhtml check 文档.md.html                 # 校验
 
 build 会覆盖同名 `.md.html`；模板升级（仓库里 template.html 变了）后旧文件重新 build 即完成升级。
 
+## 扩展 Markdown 语法
+
+渲染层支持（与 VSCode Office/Lute 对齐，可直接写在 `.md` 里）：
+
+- 数学：`$E=mc^2$`、`$$…$$`（Temml/MathML）
+- Mermaid：` ```mermaid ` 围栏
+- 脚注：正文 `[^id]`，定义 `[^id]: 内容`
+- 高亮：`==文字==`；callout：`> [!NOTE] 标题`
+- wikilink：`[[页面|别名]]`（只渲染，不跳转）；标签：`#标签/子标签`
+- front matter：文首 `---` YAML 块；目录：独占一行的 `[toc]`
+- emoji：`:smile:`
+
+约束：单个 `~` 保持原样，只有 `~~` 是删除线；单换行不会变 `<br>`；PlantUML/Markmap 不支持。数学、Mermaid、emoji 库按需内联，含 Mermaid 的 `.md.html` 会明显变大。
+
 ## 批注
 
 ### 存储位置与格式

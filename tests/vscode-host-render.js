@@ -69,7 +69,7 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(markedLibrary, context);
-vm.runInContext(app.slice(app.indexOf('function renderMarkdown('), app.indexOf('function buildOutline(')), context);
+vm.runInContext(app.slice(app.indexOf('// ---- Markdown 扩展渲染'), app.indexOf('function buildOutline(')), context);
 
 const markdown = '# 原文\n\n![图](<./images/中文 图.png>)\n\n![](./x.drawio)\n\n![远端](https://example.org/a.png)\n\n![内嵌](data:image/png;base64,AA==)\n';
 async function run() {

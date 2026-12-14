@@ -5,6 +5,8 @@
 ## 功能
 
 - **查看**：GFM 表格/任务列表、代码高亮、左侧大纲（1–6 级，子标题可逐个折叠）、右侧批注栏（可整体隐藏）、drawio 图（浏览器内渲染）、archify 图（独立 HTML 文件 iframe 内嵌，同名 SVG 作其他阅读器预览）、图片点击全屏放大、暗色主题、全文搜索、正文缩放（80%–200%，`Ctrl/⌘ +/-/0`）
+- **扩展语法**：数学公式（Temml/MathML）、Mermaid 图、脚注、`==高亮==`、Obsidian callout（`> [!NOTE]`）、wikilink（`[[页面|别名]]`）、`#标签`、YAML front matter、`[toc]` 目录、`:emoji:` 短码；与 vscode-office/Lute 的渲染规则对齐
+- **体积按需**：数学、Mermaid、emoji 渲染库只在文档实际使用时内联；普通文档不会因此变大，含 Mermaid 的文档会明确变大约 2.5MB
 - **编辑**：Markdown 源码 + 实时预览分屏，编辑界面带语法高亮
 - **批注**：划词批注 + 段落块首位置批注（文档开头直接批注第一个块，可写待办或大纲），支持归档与删除；W3C Web Annotation 格式，附带在 md 源码末尾的 HTML 注释块里，extract 不丢
 - **保存**：File System Access API 原地覆写（Chrome/Edge），其他浏览器降级为下载覆盖
@@ -58,6 +60,29 @@ mdhtml 会把这张图和指令合并成一个交互插槽，图片和注释都�
 - 图右上角的「放大」按钮会在浮层中打开同一份交互 HTML，节点点击、缩放等交互保留；
 - 图默认高 720px，可拖动下边缘调整；文件缺失时显示空白框。
 
+## 扩展 Markdown 语法
+
+渲染规则与 VSCode Office（Vditor/Lute）对齐，但保持 GFM 的严格性：
+
+| 写法 | 效果 |
+|---|---|
+| `$E=mc^2$` / `$$…$$` | 行内 / 块级数学公式（Temml 输出 MathML，无需字体文件） |
+| ` ```mermaid ` | Mermaid 流程图/时序图等 |
+| `[^1]` + `[^1]: 说明` | 脚注，文末自动生成脚注列表 |
+| `==高亮==` | 高亮标记 |
+| `> [!NOTE] 标题` | Obsidian callout（NOTE/TIP/IMPORTANT/WARNING/CAUTION） |
+| `[[页面\|别名]]` | wikilink（只渲染样式，不解析/跳转目标文件） |
+| `#标签/子标签` | 标签 chip；`C#`、`#123` 不会被误判 |
+| `---` 开头的 YAML | front matter 块，不再被渲染成分隔线和标题 |
+| `[toc]` | 文内目录（左侧大纲仍然保留） |
+| `:smile:` | emoji 短码 |
+
+- 单个 `~` 保持原样，只有成对的 `~~` 是删除线；
+- 单个换行仍是软换行（不会变成 `<br>`），与标准 GFM 一致；
+- 原始 HTML 仍经过 DOMPurify 净化；
+- 数学、Mermaid、emoji 渲染库**按需加载/内联**：VSCode 里从扩展资源懒加载，导出的 `.md.html` 只在文档实际使用时内联。若在浏览器里编辑一个导出文件并新增数学/Mermaid，需要重新 build 才能获得对应渲染库；
+- 不支持 PlantUML 和 Markmap（需要外部服务或额外大体积资源，和单文件离线目标冲突）。
+
 ## 文件格式
 
 ```
@@ -73,6 +98,8 @@ xxx.md.html = 内联应用代码 + <script type="text/markdown"> 里的 md 源�
 node tests/anchors.js                  # 批注锚定测试
 node tests/serialize-roundtrip.js      # 序列化往返测试
 node tests/markdown-highlight.js       # 语法高亮测试
+node tests/markdown-extensions.js      # 扩展语法（脚注/高亮/callout/数学/Mermaid/emoji）
+node tests/cli-assets.js               # 渲染库按需内联
 ```
 
 ## 发布

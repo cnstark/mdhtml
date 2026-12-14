@@ -3,13 +3,21 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {buildWebviewHtml} = require('../vscode/extension');
+const {buildWebviewHtml, buildStandaloneHtml, markdownAssets} = require('../vscode/extension');
 
 const root = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(root, 'template.html'), 'utf8');
 const viewerCode = fs.readFileSync(path.join(root, 'vendor/viewer-static.min.js'), 'utf8');
 assert.equal(fs.readFileSync(path.join(root, 'vscode/template.html'), 'utf8'), template);
 assert.equal(fs.readFileSync(path.join(root, 'vscode/viewer-static.min.js'), 'utf8'), viewerCode);
+for (const asset of ['temml.min.js', 'mermaid.min.js', 'emoji.js']) {
+  assert.equal(fs.readFileSync(path.join(root, 'vscode', asset), 'utf8'),
+    fs.readFileSync(path.join(root, 'vendor', asset), 'utf8'));
+}
+// 数学 / Mermaid / emoji 是条件内联资源，模板里必须保留三个注入位。
+for (const marker of ['<!--@@MATH_LIBRARY@@-->', '<!--@@MERMAID_LIBRARY@@-->', '<!--@@EMOJI_LIBRARY@@-->']) {
+  assert.equal(template.split(marker).length - 1, 1);
+}
 // 1:1 分屏（约 960px）进入移动布局：正文占满宽度，大纲变成抽屉，批注在正文下方。
 assert.match(template, /@media\(max-width:1100px\)\{\.layout\{flex-wrap:wrap\}#main\{flex:0 0 100%\}#notes-panel\{position:static;width:100%/);
 assert.match(template, /const mobileOutline = window\.matchMedia\("\(max-width: 1100px\)"\)/);
@@ -103,6 +111,23 @@ assert.ok(diagram.includes(`</script>\n<script id="drawio-viewer">${viewerCode}<
 const diagramImage = buildWebviewHtml(template, '![](./x.drawio)\n', {viewerCode});
 assert.ok(diagramImage.includes(`<script id="drawio-viewer">${viewerCode}</script>`));
 assert.ok(buildWebviewHtml(template, '![](<./图 表.drawio>)\n', {viewerCode}).includes(`<script id="drawio-viewer">${viewerCode}</script>`));
+
+// 重资产通过 webview 资源 URL 懒加载；CSP 必须放行资源域脚本和 Mermaid 的 blob worker。
+const assetUrls = {math: 'vscode-resource:/temml.min.js', mermaid: 'vscode-resource:/mermaid.min.js', emoji: 'vscode-resource:/emoji.js'};
+const assetHtml = buildWebviewHtml(template, '质能 $E=mc^2$\n', {viewerCode, cspSource: 'vscode-resource:', assetUrls});
+assert.match(assetHtml, /script-src 'unsafe-inline' 'unsafe-eval' vscode-resource:/);
+assert.match(assetHtml, /worker-src blob: vscode-resource:/);
+assert.match(assetHtml, /window\.mdhtmlAssetUrls = \{"math":"vscode-resource:\/temml\.min\.js"/);
+assert.equal(assetHtml.includes('<!--@@MATH_LIBRARY@@-->'), false);
+// 独立导出只内联文档实际用到的渲染库。
+const standalone = buildStandaloneHtml(template, '质能 $E=mc^2$\n\n```mermaid\ngraph TD; A-->B;\n```\n', {
+  assets: {math: 'MATHCODE', mermaid: 'MERMAIDCODE'}
+});
+assert.match(standalone, /<script id="temml-library">MATHCODE<\/script>/);
+assert.match(standalone, /<script id="mermaid-library">MERMAIDCODE<\/script>/);
+assert.equal(standalone.includes('<script id="emoji-library">'), false);
+assert.deepEqual(markdownAssets('普通文本 `$x$`\n\n```mermaid\ngraph TD;\n```'), {math: false, mermaid: true, emoji: false});
+assert.deepEqual(markdownAssets('$x$ 和 :smile:'), {math: true, mermaid: false, emoji: true});
 
 // archify 独立 HTML 文件通过 iframe 内嵌；webview 必须放行资源域，且单文件打开时能访问同目录。
 assert.match(html, /frame-src vscode-resource:/);

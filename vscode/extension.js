@@ -17,14 +17,65 @@ function escapeHtml(value) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function buildWebviewHtml(template, markdown, {fileName = 'Markdown 文档', viewerCode = '', cspSource = '', resourceBase = '', documentUri = '', alwaysViewer = false} = {}) {
+// 围栏代码块和行内代码不参与“是否需要内联渲染库”的判断，避免示例代码误触发。
+function visibleMarkdown(value) {
+  const lines = value.split('\n');
+  const visible = [];
+  let fence = null;
+  for (const line of lines) {
+    const match = line.match(fenceMark);
+    if (match) {
+      const run = match[1];
+      const rest = line.slice(match[0].length);
+      if (fence === null) fence = run;
+      else if (run[0] === fence[0] && run.length >= fence.length && !rest.trim()) fence = null;
+      continue;
+    }
+    if (fence === null) visible.push(line);
+  }
+  return visible.join('\n').replace(/(`+)([\s\S]*?)\1/g, '');
+}
+
+function markdownAssets(markdown) {
+  const visible = visibleMarkdown(markdown);
+  const languages = [];
+  let fence = null;
+  for (const line of markdown.split('\n')) {
+    const match = line.match(fenceMark);
+    if (!match) continue;
+    const run = match[1];
+    const rest = line.slice(match[0].length).trim();
+    if (fence === null) {
+      fence = run;
+      if (rest) languages.push(rest.split(/\s+/)[0].toLowerCase());
+    } else if (run[0] === fence[0] && run.length >= fence.length && !rest) {
+      fence = null;
+    }
+  }
+  return {
+    math: /\$\$[\s\S]+?\$\$|\$(?=\S)[^$\n]*?[^\s$]\$/i.test(visible),
+    mermaid: languages.includes('mermaid'),
+    emoji: /:[a-z0-9_+\-]+:/i.test(visible),
+  };
+}
+
+function assetScript(name, code) {
+  return code ? `<script id="${name}-library">${code}</script>` : '';
+}
+
+function buildWebviewHtml(template, markdown, {fileName = 'Markdown 文档', viewerCode = '', cspSource = '', resourceBase = '', documentUri = '', alwaysViewer = false, assetUrls = null} = {}) {
   const heading = markdown.match(/^#\s+(.+)$/m);
   const title = heading ? heading[1].trim() : fileName.replace(/\.md$/i, '');
   const viewer = alwaysViewer || drawioBlock.test(markdown) || drawioImage.test(markdown) ? `<script id="drawio-viewer">${viewerCode}</script>` : '';
   const resourceScript = resourceBase || documentUri ? `<script>window.mdhtmlResourceBase = ${JSON.stringify(resourceBase.replace(/\/?$/, '/')).replace(/</g, '\\u003c')};window.mdhtmlDocumentUri = ${JSON.stringify(documentUri).replace(/</g, '\\u003c')};</script>\n` : '';
+  // 重资产（Temml/Mermaid/emoji）通过 webview 资源 URL 懒加载，不内联进 webview HTML。
+  const assetScriptTag = assetUrls ? `<script>window.mdhtmlAssetUrls = ${JSON.stringify(assetUrls).replace(/</g, '\\u003c')};</script>\n` : '';
   // 本地预览承载模板内联库、drawio viewer 的 eval 和样式；data: 用于内嵌图片。
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: ${cspSource}; connect-src ${cspSource}; font-src data:; frame-src ${cspSource};">`;
-  return template.replace('<head>', `<head>\n${csp}`)
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${cspSource}; style-src 'unsafe-inline'; img-src data: ${cspSource}; connect-src ${cspSource}; font-src data:; frame-src ${cspSource}; worker-src blob: ${cspSource};">`;
+  return template.replace('<head>', `<head>\n${csp}\n${assetScriptTag}`)
+    .replace('<!--@@MATH_LIBRARY@@-->', '')
+    .replace('<!--@@MERMAID_LIBRARY@@-->', '')
+    .replace('<!--@@EMOJI_LIBRARY@@-->', '')
     .replace('@@TITLE@@', () => escapeHtml(title))
     .replace('<script id="md-source"', () => `${resourceScript}<script id="md-source"`)
     .replace('@@MD@@', () => escapeMarkdown(markdown))
@@ -85,11 +136,14 @@ async function expandDrawioImages(markdown, readFile) {
 }
 
 // 导出独立 .md.html：与 CLI build 相同，注入模板和可选的 drawio viewer，不包含 webview 专用 CSP。
-function buildStandaloneHtml(template, markdown, {fileName = 'Markdown 文档', viewerCode = ''} = {}) {
+function buildStandaloneHtml(template, markdown, {fileName = 'Markdown 文档', viewerCode = '', assets = {}} = {}) {
   const heading = markdown.match(/^#\s+(.+)$/m);
   const title = heading ? heading[1].trim() : fileName.replace(/\.md$/i, '');
   const viewer = drawioBlock.test(markdown) ? `<script id="drawio-viewer">${viewerCode}</script>` : '';
-  return template.replace('@@TITLE@@', () => escapeHtml(title))
+  return template.replace('<!--@@MATH_LIBRARY@@-->', () => assetScript('temml', assets.math || ''))
+    .replace('<!--@@MERMAID_LIBRARY@@-->', () => assetScript('mermaid', assets.mermaid || ''))
+    .replace('<!--@@EMOJI_LIBRARY@@-->', () => assetScript('emoji', assets.emoji || ''))
+    .replace('@@TITLE@@', () => escapeHtml(title))
     .replace('@@MD@@', () => escapeMarkdown(markdown))
     .replace('@@TEMPLATE_BASE64@@', Buffer.from(template, 'utf8').toString('base64'))
     .replace('<!--@@VIEWER@@-->', () => viewer);
@@ -97,10 +151,12 @@ function buildStandaloneHtml(template, markdown, {fileName = 'Markdown 文档', 
 
 function activate(context) {
   const vscode = require('vscode');
-  const resource = (parentPath, localName) => {
+  const resourcePath = (parentPath, localName) => {
     const developmentPath = path.join(root, parentPath);
-    return fs.readFileSync(fs.existsSync(developmentPath) ? developmentPath : path.join(__dirname, localName), 'utf8');
+    return fs.existsSync(developmentPath) ? developmentPath : path.join(__dirname, localName);
   };
+  const resource = (parentPath, localName) => fs.readFileSync(resourcePath(parentPath, localName), 'utf8');
+  const readAsset = name => fs.readFileSync(resourcePath(`vendor/${name}`, name), 'utf8');
   const template = resource('template.html', 'template.html');
   const viewerCode = resource('vendor/viewer-static.min.js', 'viewer-static.min.js');
   // 每个打开的 mdhtml 自定义编辑器；导出命令据此找到当前活动的 webview 文档。
@@ -142,7 +198,12 @@ function activate(context) {
           vscode.window.showWarningMessage(`drawio 文件不存在：${missing}`);
         }
       }
-      const html = buildStandaloneHtml(template, source, {fileName, viewerCode});
+      const features = markdownAssets(source);
+      const assets = {};
+      if (features.math) assets.math = readAsset('temml.min.js');
+      if (features.mermaid) assets.mermaid = readAsset('mermaid.min.js');
+      if (features.emoji) assets.emoji = readAsset('emoji.js');
+      const html = buildStandaloneHtml(template, source, {fileName, viewerCode, assets});
       await vscode.workspace.fs.writeFile(target, Buffer.from(html, 'utf8'));
       vscode.window.showInformationMessage(`已导出 ${path.basename(target.fsPath)}`);
       return {ok: true, path: target.fsPath};
@@ -159,11 +220,20 @@ function activate(context) {
       // 默认根是工作区目录 + 扩展目录；单文件打开时图不在工作区，需补上文档所在目录。
       const localResourceRoots = (vscode.workspace.workspaceFolders || []).map(folder => folder.uri);
       if (!document.isUntitled) localResourceRoots.push(vscode.Uri.joinPath(document.uri, '..'));
+      localResourceRoots.push(context.extensionUri);
+      const developmentVendor = path.join(root, 'vendor');
+      if (fs.existsSync(developmentVendor)) localResourceRoots.push(vscode.Uri.file(developmentVendor));
       webview.options = {enableScripts: true, localResourceRoots};
+      const assetUrl = name => webview.asWebviewUri(vscode.Uri.file(resourcePath(`vendor/${name}`, name))).toString();
+      const assetUrls = {
+        math: assetUrl('temml.min.js'),
+        mermaid: assetUrl('mermaid.min.js'),
+        emoji: assetUrl('emoji.js')
+      };
       webview.html = buildWebviewHtml(template, document.getText(), {
         fileName: path.basename(document.uri.fsPath), viewerCode, alwaysViewer: true,
         cspSource: webview.cspSource, resourceBase: resourceBase(webview, document),
-        documentUri: document.uri.toString()
+        documentUri: document.uri.toString(), assetUrls
       });
       const entry = {document, panel: webviewPanel};
       editors.add(entry);
@@ -264,4 +334,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = {activate, deactivate, buildWebviewHtml, buildStandaloneHtml, expandDrawioImages, escapeMarkdown};
+module.exports = {activate, deactivate, buildWebviewHtml, buildStandaloneHtml, expandDrawioImages, escapeMarkdown, markdownAssets, visibleMarkdown};

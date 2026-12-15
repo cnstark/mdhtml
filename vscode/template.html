@@ -2546,7 +2546,22 @@ async function persistHtml(html) {
   if (vscodeHost) {
     const id = ++hostSaveId;
     return new Promise((resolve, reject) => {
-      pendingHostSaves.set(id, {resolve, reject});
+      let timer = null;
+      const settle = (fn, value) => {
+        if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+        pendingHostSaves.delete(id);
+        fn(value);
+      };
+      pendingHostSaves.set(id, {
+        resolve: value => settle(resolve, value),
+        reject: error => settle(reject, error)
+      });
+      // 宿主没有回包时不能一直卡在“保存中”，否则保存按钮会永久变灰。
+      if (typeof setTimeout === "function") {
+        timer = setTimeout(() => {
+          if (pendingHostSaves.has(id)) settle(reject, new Error("保存超时，请重试"));
+        }, 15000);
+      }
       vscodeHost.postMessage({type:"save", markdown:currentMarkdown(), baseMarkdown:savedMarkdown, documentUri:hostDocumentUri, id});
     });
   }
@@ -2577,10 +2592,18 @@ async function saveDocument() {
       sourceEditor.value = value;
       if (document.body.classList.contains("editing")) updateHighlight();
     }
-    const savedInPlace = await persistHtml(vscodeHost ? "" : serialize(value));
+    const result = await persistHtml(vscodeHost ? "" : serialize(value));
+    // VSCode 宿主返回落盘后的最终文本；外部格式化/EOL 归一化时用它更新 base。
+    const hostMarkdown = typeof result === "string" ? result : value;
     if (currentMarkdown() === value) markdown = value;
-    if (savedInPlace) {
-      savedMarkdown = value;
+    if (result !== false) {
+      savedMarkdown = hostMarkdown;
+      if (hostMarkdown !== value && currentMarkdown() === value) {
+        markdown = hostMarkdown;
+        sourceEditor.value = hostMarkdown;
+        syncAnnotationsFromMarkdown(hostMarkdown);
+        renderView();
+      }
       setStatus("已保存");
       if (vscodeHost) vscodeHost.postMessage({type:"contentReady"});
     } else {
@@ -3660,7 +3683,7 @@ if (vscodeHost) window.addEventListener("message", event => {
     const pending = pendingHostSaves.get(message.id);
     if (!pending) return;
     pendingHostSaves.delete(message.id);
-    if (message.ok) pending.resolve(true);
+    if (message.ok) pending.resolve(typeof message.markdown === "string" ? message.markdown : null);
     else pending.reject(new Error(message.error || "无法更新 Markdown 文档"));
   } else if (message.type === "confirmResult") {
     const resolve = pendingHostConfirms.get(message.id);

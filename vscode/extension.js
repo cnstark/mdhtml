@@ -63,6 +63,25 @@ function assetScript(name, code) {
   return code ? `<script id="${name}-library">${code}</script>` : '';
 }
 
+// 自定义编辑器里本地改动只可能来自末尾批注块；宿主正文被外部修改时，
+// 把批注块重放到新正文上，而不是让保存永久失败。
+const annotationTail = /(^|\n)<!-- mdhtml-annotations\r?\n[\s\S]*?\r?\n-->[ \t]*(?:\r?\n)*$/;
+function splitAnnotationTail(text) {
+  const match = annotationTail.exec(text);
+  if (!match) return {body: text, tail: ''};
+  return {body: text.slice(0, match.index), tail: text.slice(match.index)};
+}
+function sameBody(left, right) {
+  return left.replace(/\s+$/, '') === right.replace(/\s+$/, '');
+}
+function mergeAnnotationTail(hostText, localTail) {
+  const host = splitAnnotationTail(hostText);
+  if (!localTail) return host.tail ? host.body : hostText;
+  if (host.tail) return host.body + localTail;
+  const body = hostText.replace(/\s+$/, '');
+  return body + (body ? '\n\n' : '') + localTail.replace(/^\n+/, '');
+}
+
 function buildWebviewHtml(template, markdown, {fileName = 'Markdown 文档', viewerCode = '', cspSource = '', resourceBase = '', documentUri = '', alwaysViewer = false, assetUrls = null} = {}) {
   const heading = markdown.match(/^#\s+(.+)$/m);
   const title = heading ? heading[1].trim() : fileName.replace(/\.md$/i, '');
@@ -276,28 +295,37 @@ function activate(context) {
         saveQueue = saveQueue.catch(() => {}).then(async () => {
           try {
             const before = document.getText();
+            let targetText = message.markdown;
             if (before !== message.markdown) {
-              if (before !== message.baseMarkdown) throw new Error('文档已更新，请检查批注后重试保存');
-              let start = 0;
-              while (start < before.length && start < message.markdown.length &&
-                before[start] === message.markdown[start]) start++;
-              let end = 0;
-              while (end < before.length - start && end < message.markdown.length - start &&
-                before[before.length - 1 - end] === message.markdown[message.markdown.length - 1 - end]) end++;
-              const edit = new vscode.WorkspaceEdit();
-              edit.replace(document.uri, new vscode.Range(document.positionAt(start), document.positionAt(before.length - end)),
-                message.markdown.slice(start, message.markdown.length - end));
-              webviewEcho = {uri: document.uri.toString(), text: message.markdown};
-              try {
-                if (!await vscode.workspace.applyEdit(edit)) throw new Error('WorkspaceEdit 未能更新文档');
-              } catch (error) {
-                webviewEcho = null;
-                throw error;
+              if (before !== message.baseMarkdown) {
+                const base = splitAnnotationTail(message.baseMarkdown);
+                const local = splitAnnotationTail(message.markdown);
+                if (!sameBody(base.body, local.body)) throw new Error('文档已更新，请检查批注后重试保存');
+                targetText = mergeAnnotationTail(before, local.tail);
+              }
+              if (before !== targetText) {
+                let start = 0;
+                while (start < before.length && start < targetText.length &&
+                  before[start] === targetText[start]) start++;
+                let end = 0;
+                while (end < before.length - start && end < targetText.length - start &&
+                  before[before.length - 1 - end] === targetText[targetText.length - 1 - end]) end++;
+                const edit = new vscode.WorkspaceEdit();
+                edit.replace(document.uri, new vscode.Range(document.positionAt(start), document.positionAt(before.length - end)),
+                  targetText.slice(start, targetText.length - end));
+                webviewEcho = {uri: document.uri.toString(), text: targetText};
+                try {
+                  if (!await vscode.workspace.applyEdit(edit)) throw new Error('WorkspaceEdit 未能更新文档');
+                } catch (error) {
+                  webviewEcho = null;
+                  throw error;
+                }
               }
             }
             // applyEdit 只更新编辑器缓冲区（标签页会显示未保存）；mdhtml 的保存必须落盘。
             if (document.isDirty && !await document.save()) throw new Error('文档保存失败');
-            webview.postMessage({type: 'saveResult', id: message.id, ok: true});
+            // 把宿主最终文本回传，webview 用它更新 base（外部修改/格式化/EOL 归一化后仍能继续保存）。
+            webview.postMessage({type: 'saveResult', id: message.id, ok: true, markdown: document.getText()});
           } catch (error) {
             webview.postMessage({type: 'saveResult', id: message.id, ok: false, error: String(error.message || error)});
           }

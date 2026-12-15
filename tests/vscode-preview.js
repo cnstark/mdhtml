@@ -153,7 +153,7 @@ setImmediate(async () => {
   // applyEdit 只改编辑器缓冲区；保存批注必须同时写回磁盘。
   assert.equal(first.saveCount, 1);
   assert.equal(first.savedValue, '# Changed\n\n<!-- note -->\n');
-  assert.deepEqual(firstPanel.sent.at(-1), {type: 'saveResult', id: 1, ok: true});
+  assert.deepEqual(firstPanel.sent.at(-1), {type: 'saveResult', id: 1, ok: true, markdown: '# Changed\n\n<!-- note -->\n'});
   // 保存引起的文档变更不再回传 webview。
   assert.equal(firstPanel.sent.filter(message => message.type === 'setContent').length, beforeSaveSets);
 
@@ -247,6 +247,34 @@ setImmediate(async () => {
   const brokenSource = lastWrite.data.toString('utf8').match(/<script id="md-source" type="text\/markdown">([\s\S]*?)<\/script>/)[1]
     .replace(/<\\\/script/gi, '</script').replace(/\\\\/g, '\\');
   assert.match(brokenSource, /!\[\]\(missing\.drawio\)/);
+
+  // 宿主正文被外部修改、webview 又有本地批注时，保存应把批注合并到新正文，而不是永久失败。
+  const conflictDoc = document('conflict.md', '# Base\n');
+  const conflictPanel = createPanel();
+  customEditor.provider.resolveCustomTextEditor(conflictDoc, conflictPanel);
+  conflictDoc.value = '# External\n';
+  for (const handler of changes) handler({document: conflictDoc});
+  conflictPanel.messageHandler({type: 'save', documentUri: conflictDoc.uri.toString(),
+    markdown: '# Base\n\n<!-- mdhtml-annotations\n[]\n-->\n', baseMarkdown: '# Base\n', id: 100});
+  await tick();
+  assert.equal(conflictPanel.sent.at(-1).ok, true);
+  assert.equal(conflictDoc.value, '# External\n\n<!-- mdhtml-annotations\n[]\n-->\n');
+  assert.equal(conflictDoc.saveCount, 1);
+  // 冲突处理成功后，saveResult 带上宿主最终文本，webview 才能同步新的 base。
+  assert.equal(conflictPanel.sent.at(-1).markdown, conflictDoc.value);
+
+  // 正文本身也变了（不只是批注）时仍然拒绝，避免静默覆盖外部编辑。
+  const contentConflict = document('content-conflict.md', '# Base\n');
+  const contentPanel = createPanel();
+  customEditor.provider.resolveCustomTextEditor(contentConflict, contentPanel);
+  contentConflict.value = '# External\n';
+  for (const handler of changes) handler({document: contentConflict});
+  contentPanel.messageHandler({type: 'save', documentUri: contentConflict.uri.toString(),
+    markdown: '# Local body\n\n<!-- mdhtml-annotations\n[]\n-->\n', baseMarkdown: '# Base\n', id: 101});
+  await tick();
+  assert.equal(contentPanel.sent.at(-1).ok, false);
+  assert.match(contentPanel.sent.at(-1).error, /文档已更新/);
+  assert.equal(contentConflict.value, '# External\n');
 
   assert.equal(errorMessages.length, 0);
   assert.equal(infoMessages.at(-1), '已导出 broken.md.html');

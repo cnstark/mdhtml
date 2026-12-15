@@ -198,6 +198,26 @@ async function run() {
   saveContext.pendingHostSaves.get(messages[0].id).resolve(true);
   assert.equal(await pending, true);
 
+  // 宿主没有回包时必须超时释放保存状态，不能永久卡在“保存中”。
+  const timeoutMessages = [];
+  let timeoutCallback;
+  const timeoutContext = {
+    markdown, sourceEditor: {value: markdown},
+    document: {body: {classList: {contains: () => true}}},
+    vscodeHost: {postMessage: message => timeoutMessages.push(message)},
+    pendingHostSaves: new Map(), hostSaveId: 0, savedMarkdown: markdown,
+    hostDocumentUri: 'file:///test.md',
+    setTimeout(fn) { timeoutCallback = fn; return 1; }, clearTimeout() {}
+  };
+  vm.createContext(timeoutContext);
+  vm.runInContext(app.slice(app.indexOf('function currentMarkdown('), app.indexOf('function updateSaveState(')) + '\n' +
+    app.slice(app.indexOf('async function persistHtml('), app.indexOf('async function saveDocument(')), timeoutContext);
+  const timedOut = timeoutContext.persistHtml('');
+  assert.equal(timeoutMessages.length, 1);
+  timeoutCallback();
+  await assert.rejects(timedOut, /保存超时/);
+  assert.equal(timeoutContext.pendingHostSaves.size, 0);
+
   const hostMessages = [];
   const timers = [];
   let messageHandler;
@@ -241,6 +261,13 @@ async function run() {
   assert.equal(hostContext.savedMarkdown, '# Local note\n');
   assert.equal(hostMessages.filter(message => message.type === 'contentDeferred').length, deferredCount);
 
+  // saveResult 带回宿主最终文本，webview 用它更新 base。
+  let resolvedText;
+  hostContext.pendingHostSaves.set(42, {resolve: value => { resolvedText = value; }, reject: () => {}});
+  messageHandler({data: {type:'saveResult', id:42, ok:true, markdown:'# Final\n'}});
+  assert.equal(resolvedText, '# Final\n');
+  assert.equal(hostContext.pendingHostSaves.size, 0);
+
   let confirmedValue;
   hostContext.pendingHostConfirms = new Map([[9, value => { confirmedValue = value; }]]);
   messageHandler({data: {type:'confirmResult', id:9, confirmed:true}});
@@ -278,6 +305,38 @@ async function run() {
   assert.equal(annotationTimers[0].delay, 100);
   annotationTimers[0].fn();
   assert.equal(annotationTimers[1].saved, true);
+
+  // 保存成功后用宿主最终文本更新 base；保存期间有新本地改动时不覆盖它。
+  function saveContextFor(hostText, duringSave) {
+    const calls = [];
+    const context = {
+      saving: false, restoringHandle: false, hostSaveFailed: false, hostSaveTimer: null, saveButton: {},
+      document: {body: {classList: {contains: () => false}}},
+      sourceEditor: {value: ''}, annotations: [], invalidAnnotationBlock: false,
+      markdown: '# Local\n', savedMarkdown: '# Local\n',
+      currentMarkdown: () => context.markdown,
+      writeAnnotations: value => value,
+      persistHtml: async () => { if (duringSave) duringSave(context); return hostText; },
+      serialize: value => value, containsDrawio: () => false, viewerScript: null,
+      syncAnnotationsFromMarkdown(value) { calls.push(['sync', value]); },
+      renderView() { calls.push(['render']); },
+      setStatus() {}, updateSaveState() {}, alert() {}, vscodeHost: {postMessage() {}},
+      clearTimeout() {}, setTimeout() { return 1; }
+    };
+    vm.createContext(context);
+    vm.runInContext(app.slice(app.indexOf('async function saveDocument('), app.indexOf('// ---- Markdown 扩展渲染')), context);
+    return {context, calls};
+  }
+  const adopted = saveContextFor('# Host final\n');
+  await adopted.context.saveDocument();
+  assert.equal(adopted.context.savedMarkdown, '# Host final\n');
+  assert.equal(adopted.context.markdown, '# Host final\n');
+  assert.deepEqual(adopted.calls, [['sync', '# Host final\n'], ['render']]);
+  const raced = saveContextFor('# Host final\n', context => { context.markdown = '# Local newer\n'; });
+  await raced.context.saveDocument();
+  assert.equal(raced.context.markdown, '# Local newer\n');
+  assert.equal(raced.context.savedMarkdown, '# Host final\n');
+  assert.deepEqual(raced.calls, []);
   console.log('VSCode host render and save roundtrip: OK');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

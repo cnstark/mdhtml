@@ -44,9 +44,11 @@ assert.match(template, /document\.getElementById\("notes-panel-count"\)\.textCon
 // 正文图片可点击放大。
 assert.match(template, /id="image-lightbox"/);
 assert.match(template, /target\.closest\("#viewer img, #preview img"\)/);
-// 宽表格放进独立横向滚动容器，单元格不被挤压换行。
+// 单个单元格内容超过最大宽度时在格内换行，整张表过宽时仍由外层容器横向滚动。
 assert.match(template, /\.markdown-body \.table-scroll\{max-width:100%;overflow-x:auto\}/);
 assert.match(template, /\.markdown-body \.table-scroll table\{display:table;width:max-content;max-width:none\}/);
+assert.match(template, /\.markdown-body \.table-cell\{max-width:320px;white-space:normal;overflow-wrap:anywhere\}/);
+assert.match(template, /wrapper\.className = "table-cell"/);
 assert.match(template, /scroller\.className = "table-scroll"/);
 // 正文宽度可调并记住选择：宽屏时减少两侧留白，最后一级铺满可用宽度。
 assert.match(template, /id="width-control"/);
